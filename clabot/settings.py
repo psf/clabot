@@ -1,4 +1,5 @@
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 import environs
@@ -20,11 +21,27 @@ APPEND_SLASH = True
 
 SENTRY_DSN = env("SENTRY_DSN", default=None)
 
+
+def traces_sampler(sampling_context: dict) -> float:
+    """Don't trace Kubernetes probe requests; trace everything else."""
+    with suppress(Exception):
+        parent_sampled = sampling_context.get("parent_sampled")
+        if parent_sampled is not None:
+            return float(parent_sampled)
+        scope = sampling_context.get("asgi_scope") or {}
+        for name, value in scope.get("headers") or ():
+            if name.lower() == b"user-agent" and value.startswith(b"kube-probe/"):
+                return 0.0
+    return 1.0
+
+
 if SENTRY_DSN is not None:
     import sentry_sdk
 
     sentry_sdk.init(
         dsn=SENTRY_DSN,
+        traces_sampler=traces_sampler,
+        # Applies to trace context outside transactions (e.g. worker errors).
         traces_sample_rate=1.0,
         profiles_sample_rate=1.0,
         send_default_pii=True,
